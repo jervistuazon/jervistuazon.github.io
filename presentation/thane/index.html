@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
 <title>OGC Thane Master Plan — 3D White Massing Viewer</title>
 <style>
   :root {
@@ -152,6 +152,78 @@
     transition: opacity 0.15s ease;
   }
   #btn-show-ui:hover { opacity: 1.0; }
+  #canvas-wrap { touch-action: none; }
+  #btn-mobile-controls, #btn-close-sidebar, #btn-export-mobile { display: none; }
+  @media (max-width: 900px) {
+    .top-left {
+      top: max(8px, env(safe-area-inset-top));
+      left: 8px;
+      right: 8px;
+      max-width: none;
+      gap: 6px;
+    }
+    .title-bar {
+      padding: 7px 10px;
+      gap: 6px;
+      flex-wrap: nowrap;
+      justify-content: space-between;
+    }
+    .title-bar > div { min-width: 0; flex: 1; }
+    .title-bar h1 { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .title-bar .sub { display: none; }
+    #btn-export { display: none; }
+    #btn-mobile-controls { display: inline-flex; flex-shrink: 0; padding: 5px 9px; font-size: 11px; }
+    #btn-hide-ui { flex-shrink: 0; padding: 5px 8px; font-size: 11px; }
+    .pill-row {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      padding: 6px 8px;
+      gap: 5px;
+      touch-action: pan-x;
+    }
+    .pill-row::-webkit-scrollbar { display: none; }
+    .pill-row > * { flex-shrink: 0; }
+    .bottom-hint { display: none !important; }
+    #btn-show-ui { top: max(8px, env(safe-area-inset-top)); right: 8px; }
+    .sidebar {
+      top: auto;
+      left: 8px;
+      right: 8px;
+      bottom: max(8px, env(safe-area-inset-bottom));
+      width: auto;
+      max-height: 54vh;
+      border-radius: 16px;
+      transform: translateY(calc(100% + 28px));
+      opacity: 0;
+      pointer-events: none;
+      transition: transform 0.22s ease, opacity 0.18s ease;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y;
+      z-index: 35;
+    }
+    .sidebar.mobile-open {
+      transform: translateY(0);
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .sidebar-header {
+      position: sticky;
+      top: 0;
+      background: rgba(255, 255, 255, 0.96);
+      z-index: 2;
+      padding: 9px 12px;
+    }
+    .inspector-dock, .sidebar-body {
+      overflow: visible;
+      flex: none;
+    }
+    #btn-close-sidebar, #btn-export-mobile { display: inline-flex; }
+    .bldg-label { font-size: 9.5px; padding: 1.5px 5px; gap: 3px; }
+    .bldg-label .ht { font-size: 8.5px; }
+  }
 </style>
 <script type="importmap">
 {
@@ -174,6 +246,7 @@
       <div class="sub" id="summary-stats">Loading model...</div>
     </div>
     <button class="btn primary" id="btn-export">Export Updated .GLB</button>
+    <button class="btn" id="btn-mobile-controls">Controls</button>
     <button class="btn" id="btn-hide-ui" title="Hide all UI panels & labels (Shortcut: H)">Hide UI</button>
   </div>
   <div class="card pill-row">
@@ -206,7 +279,11 @@
 <div class="card sidebar" id="sidebar">
   <div class="sidebar-header">
     <h2>Massing Controls</h2>
-    <button class="btn" id="btn-reset-all" style="padding:3px 8px;font-size:11px;">Reset All</button>
+    <div style="display:flex;align-items:center;gap:5px;">
+      <button class="btn primary" id="btn-export-mobile" style="padding:3px 8px;font-size:11px;">Export .GLB</button>
+      <button class="btn" id="btn-reset-all" style="padding:3px 8px;font-size:11px;">Reset All</button>
+      <button class="btn" id="btn-close-sidebar" style="padding:3px 8px;font-size:11px;" aria-label="Close panel">✕</button>
+    </div>
   </div>
   <div class="inspector-dock">
     <div class="section-title">Selected Building</div>
@@ -295,7 +372,15 @@ camera.position.set(110, 680, 1040);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, window.innerWidth <= 900 ? 1.75 : 2));
+const isMobileViewport = () => window.innerWidth <= 900;
+function setMobileDrawerOpen(open) {
+  const sb = document.getElementById('sidebar');
+  const btn = document.getElementById('btn-mobile-controls');
+  if (!sb) return;
+  sb.classList.toggle('mobile-open', !!open);
+  if (btn) btn.classList.toggle('active', !!open);
+}
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -306,6 +391,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.maxPolarAngle = Math.PI * 0.485;
+controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 controls.target.set(-25, 80, -10);
 
 // Architectural bright white studio lighting
@@ -577,6 +663,11 @@ function setupScene(gltf) {
   state.roadTags.push({ el: rdEl, pos: new THREE.Vector3(-395, 19.0, -182) });
 
   setCamera('overview');
+  if (window.innerWidth <= 768) {
+    state.showLabels = false;
+    document.getElementById('tog-labels').classList.remove('active');
+    labelsLayer.style.display = 'none';
+  }
   loadingEl.style.display = 'none';
 }
 
@@ -786,6 +877,10 @@ function selectBuilding(id) {
     b.listEl.scrollIntoView({ block: 'nearest' });
   }
   renderInspector(b);
+  if (isMobileViewport()) {
+    setMobileDrawerOpen(true);
+    document.getElementById('sidebar').scrollTop = 0;
+  }
 }
 
 function renderInspector(b) {
@@ -976,6 +1071,11 @@ function setCamera(preset) {
     camera.position.set(-960, 400, 60);
     controls.target.set(0, 95, 0);
   }
+  const camAspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (camAspect < 1.0) {
+    const distMul = Math.min(1.85, Math.max(1.0, 1.15 / camAspect));
+    camera.position.sub(controls.target).multiplyScalar(distMul).add(controls.target);
+  }
   controls.update();
 }
 
@@ -992,6 +1092,7 @@ document.getElementById('tog-labels').addEventListener('click', (e) => {
 function setUiHidden(hidden) {
   uiHidden = !!hidden;
   state.uiHidden = uiHidden;
+  if (uiHidden && isMobileViewport()) setMobileDrawerOpen(false);
   document.querySelector('.top-left').style.display = uiHidden ? 'none' : 'flex';
   document.getElementById('sidebar').style.display = uiHidden ? 'none' : 'flex';
   document.querySelector('.bottom-hint').style.display = uiHidden ? 'none' : 'block';
@@ -999,6 +1100,12 @@ function setUiHidden(hidden) {
   document.getElementById('btn-show-ui').style.display = uiHidden ? 'inline-block' : 'none';
   applySidebarViewOffset();
 }
+document.getElementById('btn-mobile-controls').addEventListener('click', () => {
+  const sb = document.getElementById('sidebar');
+  setMobileDrawerOpen(!sb.classList.contains('mobile-open'));
+});
+document.getElementById('btn-close-sidebar').addEventListener('click', () => setMobileDrawerOpen(false));
+document.getElementById('btn-export-mobile').addEventListener('click', () => document.getElementById('btn-export').click());
 document.getElementById('btn-hide-ui').addEventListener('click', () => setUiHidden(true));
 document.getElementById('btn-show-ui').addEventListener('click', () => setUiHidden(false));
 window.addEventListener('keydown', (e) => {
@@ -1211,6 +1318,7 @@ window.__viewer = {
   setFloors: setBuildingFloors,
   setFloorHeight: setBuildingFloorHeight,
   setBatchFloorHeight,
+  setMobileDrawerOpen,
   setGroupHeight,
   setOpacity: setBuildingOpacity,
   setAllOpacity,
