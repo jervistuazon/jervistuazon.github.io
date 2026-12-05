@@ -392,7 +392,7 @@ input[type="range"] { display: block; width: 100%; min-width: 0; height: 17px; m
 #loading[data-error] .loading-spinner { display: none; }
 @keyframes turn { to { transform: rotate(1turn); } }
 
-@media (max-width: 900px) {
+@media (max-width: 900px), (pointer: coarse) and (orientation: landscape) and (max-height: 560px) {
   :root {
     --inset-top: max(10px, env(safe-area-inset-top));
     --inset-right: max(10px, env(safe-area-inset-right));
@@ -434,7 +434,8 @@ input[type="range"] { display: block; width: 100%; min-width: 0; height: 17px; m
   .lighting { top: calc(var(--portrait-tools-top) + 51px); right: var(--inset-right); }
 }
 
-@media (max-width: 900px) and (orientation: landscape) and (max-height: 560px) {
+@media (max-width: 900px) and (orientation: landscape) and (max-height: 560px),
+       (pointer: coarse) and (orientation: landscape) and (max-height: 560px) {
   :root { --panel-width: clamp(218px, 31vw, 278px); --rail-width: 42px; }
   body.panel-open { --rail-right: calc(var(--inset-right) + var(--panel-width) + 8px); }
   .sidebar { top: var(--inset-top); right: var(--inset-right); left: auto; width: var(--panel-width); max-height: none; }
@@ -502,7 +503,7 @@ input[type="range"] { display: block; width: 100%; min-width: 0; height: 17px; m
   </svg>
 
   <main id="canvas-wrap" aria-label="Interactive 3D master plan"></main>
-  <div id="labels-layer"></div>
+  <div id="labels-layer" hidden></div>
 
   <div id="viewer-interface">
     <header class="project">
@@ -628,7 +629,7 @@ const labelsLayer = document.getElementById('labels-layer');
 const loadingEl = document.getElementById('loading');
 
 const hasFloors = document.body.dataset.floors === 'true';
-const mobileViewport = window.matchMedia('(max-width: 900px)');
+const mobileViewport = window.matchMedia('(max-width: 900px), (pointer: coarse) and (orientation: landscape) and (max-height: 560px)');
 const sidebar = document.getElementById('sidebar');
 const sidebarBody = sidebar.querySelector('.sidebar-body');
 const sidebarButton = document.getElementById('btn-mobile-controls');
@@ -640,6 +641,9 @@ const presentationButton = document.getElementById('btn-hide-ui');
 const restoreButton = document.getElementById('btn-show-ui');
 const lightingButton = document.getElementById('btn-lighting');
 const helpButton = document.getElementById('btn-help');
+const projectHeading = document.querySelector('.project');
+const toolRail = document.querySelector('.tool-rail');
+const viewDock = document.querySelector('.view-dock');
 
 const icon = (name, extraClass = '') => `<svg class="icon${extraClass ? ` ${extraClass}` : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const displayNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -701,18 +705,28 @@ function setUiHidden(hidden) {
   applySidebarViewOffset();
 }
 
+function setLabelsVisible(visible) {
+  state.showLabels = visible;
+  setToggle(labelsButton, visible);
+  labelsLayer.hidden = !visible || state.uiHidden;
+}
+
 function setupViewerUi() {
-  setMobileDrawerOpen(!mobileViewport.matches);
-  mobileViewport.addEventListener('change', () => setMobileDrawerOpen(!mobileViewport.matches));
+  let labelsPreference;
+  const syncViewport = () => {
+    setMobileDrawerOpen(!mobileViewport.matches);
+    setLabelsVisible(labelsPreference ?? !mobileViewport.matches);
+  };
+  syncViewport();
+  mobileViewport.addEventListener('change', syncViewport);
   sidebarButton.addEventListener('click', () => setMobileDrawerOpen(sidebar.hidden));
   document.getElementById('btn-close-sidebar').addEventListener('click', () => {
     setMobileDrawerOpen(false);
     sidebarButton.focus({ preventScroll: true });
   });
   labelsButton.addEventListener('click', () => {
-    state.showLabels = !state.showLabels;
-    setToggle(labelsButton, state.showLabels);
-    labelsLayer.hidden = !state.showLabels || state.uiHidden;
+    labelsPreference = !state.showLabels;
+    setLabelsVisible(labelsPreference);
   });
   presentationButton.addEventListener('click', () => {
     setUiHidden(true);
@@ -959,28 +973,56 @@ function renderInspector(b) {
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xeaf0f7);
-scene.fog = new THREE.Fog(0xeaf0f7, 1400, 3200);
+scene.fog = new THREE.Fog(0xeaf0f7);
+// Keep the full fog gradient while limiting its blend on every viewer material.
+THREE.ShaderChunk.fog_fragment = THREE.ShaderChunk.fog_fragment.replace(
+  'fogColor, fogFactor',
+  'fogColor, 0.26 * fogFactor'
+);
+const siteBounds = new THREE.Sphere();
+const siteCorners = [];
+const buildingCenters = [];
+let siteBoundsDirty = false;
 
 const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 1, 5000);
+const baseCameraFar = camera.far;
 let uiHidden = false;
+let wasMobile = mobileViewport.matches;
 function applySidebarViewOffset() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  if (!mobileViewport.matches && !uiHidden && !sidebar.hidden) {
-    const occupiedWidth = w - sidebar.getBoundingClientRect().left;
-    camera.setViewOffset(w, h, Math.round(occupiedWidth / 2), 0, w, h);
+  const mobile = mobileViewport.matches;
+  const enteringMobile = mobile && !wasMobile;
+  wasMobile = mobile;
+  let frameWidth = w;
+  let frameHeight = h;
+  if (!mobile && !uiHidden && !sidebar.hidden) {
+    frameWidth = sidebar.getBoundingClientRect().left;
+    camera.setViewOffset(w, h, Math.round((w - frameWidth) / 2), 0, w, h);
   } else {
     camera.clearViewOffset();
   }
+  if (mobile && !uiHidden) {
+    const dockTop = viewDock.getBoundingClientRect().top;
+    const toolBounds = toolRail.getBoundingClientRect();
+    const top = Math.max(projectHeading.getBoundingClientRect().bottom, toolBounds.width > toolBounds.height ? toolBounds.bottom : 0);
+    frameHeight = Math.max(h * 0.3, h - 2 * Math.max(top, h - dockTop));
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  const halfTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  horizontalFitTan = halfTan * frameWidth / h * 0.9;
+  verticalFitTan = halfTan * frameHeight / h * 0.9;
+  if (!siteBounds.isEmpty()) {
+    if (enteringMobile || isAtPreset()) setCamera(cameraPreset);
+    else updateZoomLimit();
+  }
 }
-applySidebarViewOffset();
 camera.position.set(110, 680, 1040);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, window.innerWidth <= 900 ? 1.75 : 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobileViewport.matches ? 1.75 : 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -990,9 +1032,220 @@ wrap.appendChild(renderer.domElement);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
+controls.enableZoom = false;
 controls.maxPolarAngle = Math.PI * 0.485;
 controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 controls.target.set(-25, 80, -10);
+
+let horizontalFitTan;
+let verticalFitTan;
+let cameraPreset = 'overview';
+const presetPosition = new THREE.Vector3();
+const presetTarget = new THREE.Vector3();
+const cameraBack = new THREE.Vector3();
+const cameraRight = new THREE.Vector3();
+const cameraUp = new THREE.Vector3();
+const fogDirection = new THREE.Vector3();
+const zoomOffset = new THREE.Vector3();
+const activeTouches = new Map();
+let zoomDeltaLog = 0;
+let middleDragPointerId = null;
+let middleDragLastY = 0;
+let lastPinchDist = null;
+
+function getZoomBounds() {
+  const minDist = Math.max(controls.minDistance, camera.near * 2);
+  const maxDist = Number.isFinite(controls.maxDistance) ? Math.max(minDist, controls.maxDistance) : Infinity;
+  return { minDist, maxDist };
+}
+
+function resetSmoothZoom() {
+  zoomDeltaLog = 0;
+}
+
+function addZoomDelta(deltaLog) {
+  if (!controls.enabled || !Number.isFinite(deltaLog) || deltaLog === 0) return;
+  const currentDist = camera.position.distanceTo(controls.target);
+  if (!(currentDist > 0)) return;
+  const { minDist, maxDist } = getZoomBounds();
+  const nextTargetDist = THREE.MathUtils.clamp(
+    currentDist * Math.exp(zoomDeltaLog + deltaLog),
+    minDist,
+    maxDist
+  );
+  zoomDeltaLog = Math.log(nextTargetDist / currentDist);
+  if (Math.abs(zoomDeltaLog) < 1e-5) zoomDeltaLog = 0;
+}
+
+function applySmoothZoom() {
+  if (zoomDeltaLog === 0) return;
+  zoomOffset.subVectors(camera.position, controls.target);
+  const currentDist = zoomOffset.length();
+  if (!(currentDist > 0)) {
+    zoomDeltaLog = 0;
+    return;
+  }
+  const { minDist, maxDist } = getZoomBounds();
+  const factor = controls.enableDamping ? controls.dampingFactor : 1;
+  const stepLog = Math.abs(zoomDeltaLog) < 1e-4 ? zoomDeltaLog : zoomDeltaLog * factor;
+  const nextDist = THREE.MathUtils.clamp(currentDist * Math.exp(stepLog), minDist, maxDist);
+  zoomOffset.setLength(nextDist);
+  camera.position.copy(controls.target).add(zoomOffset);
+  if (
+    (nextDist <= minDist + 1e-4 && zoomDeltaLog < 0)
+    || (nextDist >= maxDist - 1e-4 && zoomDeltaLog > 0)
+    || Math.abs(zoomDeltaLog) < 1e-4
+  ) {
+    zoomDeltaLog = 0;
+  } else {
+    zoomDeltaLog -= stepLog;
+  }
+}
+
+function getActivePinchDistance() {
+  if (activeTouches.size !== 2) return null;
+  const [a, b] = activeTouches.values();
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+renderer.domElement.addEventListener('wheel', (e) => {
+  if (!controls.enabled) return;
+  e.preventDefault();
+  let delta = e.deltaY;
+  if (e.deltaMode === 1) delta *= 33;
+  else if (e.deltaMode === 2) delta *= 300;
+  if (e.ctrlKey) delta *= 3;
+  if (!delta) return;
+  const normalized = THREE.MathUtils.clamp(delta, -300, 300) / 100;
+  addZoomDelta(normalized * 0.12 * controls.zoomSpeed);
+}, { passive: false });
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!controls.enabled) return;
+  if (e.pointerType === 'mouse' && e.button === 1) {
+    e.preventDefault();
+    middleDragPointerId = e.pointerId;
+    middleDragLastY = e.clientY;
+  } else if (e.pointerType === 'touch') {
+    activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    lastPinchDist = getActivePinchDistance();
+  }
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!controls.enabled) return;
+  if (e.pointerId === middleDragPointerId) {
+    const dy = e.clientY - middleDragLastY;
+    middleDragLastY = e.clientY;
+    addZoomDelta(THREE.MathUtils.clamp(dy * 0.005 * controls.zoomSpeed, -0.5, 0.5));
+    return;
+  }
+  if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+    activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const dist = getActivePinchDistance();
+    if (dist !== null && lastPinchDist !== null && dist >= 10 && lastPinchDist >= 10) {
+      addZoomDelta(THREE.MathUtils.clamp(Math.log(lastPinchDist / dist) * controls.zoomSpeed, -0.5, 0.5));
+    }
+    lastPinchDist = dist;
+  }
+});
+
+function clearZoomPointer(e) {
+  if (e.pointerId === middleDragPointerId) middleDragPointerId = null;
+  if (activeTouches.delete(e.pointerId)) lastPinchDist = getActivePinchDistance();
+}
+window.addEventListener('pointerup', clearZoomPointer);
+window.addEventListener('pointercancel', clearZoomPointer);
+window.addEventListener('blur', () => {
+  middleDragPointerId = null;
+  activeTouches.clear();
+  lastPinchDist = null;
+});
+
+function isAtPreset() {
+  return camera.position.distanceToSquared(presetPosition) < 0.01
+    && controls.target.distanceToSquared(presetTarget) < 0.01;
+}
+
+function updateSiteBounds() {
+  const root = state.modelRoot;
+  new THREE.Box3().setFromObject(root).getBoundingSphere(siteBounds);
+  siteCorners.length = 0;
+  root.traverse((object) => {
+    const box = object.geometry?.boundingBox;
+    if (!box || box.isEmpty()) return;
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          siteCorners.push(new THREE.Vector3(x, y, z).applyMatrix4(object.matrixWorld).sub(siteBounds.center));
+        }
+      }
+    }
+  });
+  buildingCenters.length = 0;
+  for (const { massMesh } of state.buildings) {
+    const center = massMesh.geometry.boundingBox.getCenter(new THREE.Vector3());
+    buildingCenters.push(center.applyMatrix4(massMesh.matrixWorld));
+  }
+  siteBoundsDirty = false;
+}
+
+function updateZoomLimit(fitPreset = false) {
+  let radiusFromTarget = siteBounds.radius;
+  if (mobileViewport.matches) {
+    const distance = cameraBack.subVectors(camera.position, controls.target).length();
+    cameraBack.normalize();
+    cameraRight.crossVectors(camera.up, cameraBack).normalize();
+    cameraUp.crossVectors(cameraBack, cameraRight);
+    let fitDistance = camera.near;
+    for (const corner of siteCorners) {
+      const depth = corner.dot(cameraBack);
+      const horizontal = Math.abs(corner.dot(cameraRight)) / horizontalFitTan;
+      const vertical = Math.abs(corner.dot(cameraUp)) / verticalFitTan;
+      fitDistance = Math.max(fitDistance, depth + Math.max(horizontal, vertical, camera.near));
+    }
+
+    const wasAtZoomLimit = distance >= controls.maxDistance - 0.01;
+    controls.maxDistance = fitDistance * 1.15;
+    // An off-centre pinch can pan as it zooms. Recenter only at the full-site limit.
+    if (fitPreset || wasAtZoomLimit || distance >= controls.maxDistance - 0.01) {
+      controls.target.copy(siteBounds.center);
+      camera.position.copy(controls.target).addScaledVector(cameraBack, fitPreset ? fitDistance : controls.maxDistance);
+    }
+  } else {
+    radiusFromTarget += controls.target.distanceTo(siteBounds.center);
+    const halfFitAngle = Math.atan(Math.min(horizontalFitTan, verticalFitTan));
+    controls.maxDistance = radiusFromTarget / Math.sin(halfFitAngle);
+  }
+
+  const far = Math.max(baseCameraFar, controls.maxDistance + radiusFromTarget + camera.near);
+  if (far !== camera.far) {
+    camera.far = far;
+    camera.updateProjectionMatrix();
+  }
+}
+
+controls.addEventListener('change', () => {
+  if (siteBounds.isEmpty()) return;
+  if (mobileViewport.matches) updateZoomLimit();
+  updateSiteFog();
+});
+
+function updateSiteFog() {
+  if (!buildingCenters.length) return;
+  fogDirection.subVectors(controls.target, camera.position).normalize();
+  const cameraDepth = camera.position.dot(fogDirection);
+  let front = Infinity;
+  let rear = -Infinity;
+  // Project building centers onto the viewing axis so distance to the site does not flatten the gradient.
+  for (const center of buildingCenters) {
+    const depth = center.dot(fogDirection) - cameraDepth;
+    front = Math.min(front, depth);
+    rear = Math.max(rear, depth);
+  }
+  scene.fog.near = Math.max(camera.near, front);
+  scene.fog.far = Math.max(scene.fog.near + camera.near, rear);
+}
 
 // Architectural bright white studio lighting
 const hemi = new THREE.HemisphereLight(0xffffff, 0xd8e0ec, 1.15);
@@ -1031,7 +1284,7 @@ const state = {
   buildings: [],       // { id, label, group, isTower, isPodium, defaultHeight, currentHeight, baseElevation, footprintArea, labelOffsetXZ, parentNode, massMesh, baseMesh, edgeLines, origMaterial, labelEl, listEl }
   byId: {},
   selectedId: null,
-  showLabels: true,
+  showLabels: !mobileViewport.matches,
   uiHidden: false,
   showEdges: true,
   showFloors: true,
@@ -1260,6 +1513,7 @@ function setupScene(gltf) {
   labelsLayer.appendChild(rdEl);
   state.roadTags.push({ el: rdEl, pos: new THREE.Vector3(-395, 19.0, -182) });
 
+  updateSiteBounds();
   setCamera('overview');
   loadingEl.hidden = true;
 }
@@ -1312,6 +1566,7 @@ function applyBuildingDimensions(b, h, fl) {
   b.currentHeight = h;
   b.currentFloors = fl;
   b.massMesh.scale.y = h / b.defaultHeight;
+  siteBoundsDirty = true;
   rebuildFloorLines(b);
   b.labelEl.querySelector('.ht').textContent = `${fl}fl · ${Math.round(h)}m`;
   if (b.listEl) b.listEl.querySelector('.val').textContent = `${fl} fl · ${Math.round(h)} m`;
@@ -1449,6 +1704,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 
 // Camera presets
 function setCamera(preset) {
+  resetSmoothZoom();
   document.querySelectorAll('[data-cam]').forEach((btn) => {
     setToggle(btn, btn.dataset.cam === preset);
   });
@@ -1471,12 +1727,15 @@ function setCamera(preset) {
     camera.position.set(960, 400, -60);
     controls.target.set(0, 95, 0);
   }
-  const camAspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (camAspect < 1.0) {
-    const distMul = Math.min(1.85, Math.max(1.0, 1.15 / camAspect));
-    camera.position.sub(controls.target).multiplyScalar(distMul).add(controls.target);
+  if (siteBoundsDirty) updateSiteBounds();
+  if (!siteBounds.isEmpty()) {
+    updateZoomLimit(true);
+    updateSiteFog();
   }
   controls.update();
+  cameraPreset = preset;
+  presetPosition.copy(camera.position);
+  presetTarget.copy(controls.target);
 }
 
 document.querySelectorAll('[data-cam]').forEach((btn) => {
@@ -1598,15 +1857,15 @@ function updateLabels() {
   if (!state.showLabels || state.uiHidden) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const toolBounds = document.querySelector('.tool-rail').getBoundingClientRect();
+  const toolBounds = toolRail.getBoundingClientRect();
   const sidebarBounds = sidebar.getBoundingClientRect();
   const sidebarIsSheet = !sidebar.hidden && sidebarBounds.width > w / 2;
   const sidebarIsDocked = !sidebar.hidden && !sidebarIsSheet;
   const visibleRight = sidebarIsDocked ? toolBounds.left : w;
   const sidebarLeft = visibleRight - (sidebarIsDocked ? 7 : 8);
-  const projectBottom = document.querySelector('.project').getBoundingClientRect().bottom;
+  const projectBottom = projectHeading.getBoundingClientRect().bottom;
   const topLimit = Math.max(projectBottom, toolBounds.width > toolBounds.height ? toolBounds.bottom : 0) + 6;
-  const dockTop = document.querySelector('.view-dock').getBoundingClientRect().top;
+  const dockTop = viewDock.getBoundingClientRect().top;
   const bottomLimit = (sidebarIsSheet ? Math.min(dockTop, sidebarBounds.top) : dockTop) - 6;
   const items = [];
 
@@ -1693,6 +1952,12 @@ window.addEventListener('resize', () => {
 
 function animate() {
   requestAnimationFrame(animate);
+  if (siteBoundsDirty) {
+    updateSiteBounds();
+    updateZoomLimit();
+    updateSiteFog();
+  }
+  applySmoothZoom();
   controls.update();
   renderer.render(scene, camera);
   updateLabels();
