@@ -126,6 +126,22 @@ function assertWhiteModelVersioning(rootDir) {
     console.log('[OK] White Model supports local and hashed R2 URLs and rejects missing or stale models.');
 }
 
+function assertThaneRoutes() {
+    const target = '/presentation/thane_master/';
+    const expected = expectedDistFiles(rootDir);
+    assert.ok(expected.has('_redirects') && expected.has(target.slice(1) + 'index.html'));
+    assert.ok(!expected.has('presentation/thane/index.html'), 'The old Thane model should stay out of the published site.');
+    const rules = fs.readFileSync(path.join(rootDir, '_redirects'), 'utf8')
+        .split(/\r?\n/).map(line => line.trim().split(/\s+/));
+    for (const from of ['/thane', '/thane_master', '/presentation/thane']) {
+        for (const alias of [from, from + '/']) {
+            assert.deepStrictEqual(rules.find(([url]) => url === alias), [alias, target, '301']);
+        }
+    }
+    assert.ok(!rules.some(([url]) => url === target), 'The canonical viewer must open directly.');
+    console.log('[OK] Thane shortcuts lead to one published viewer.');
+}
+
 function assertForestvillePresentationInventory() {
     const presentationRoot = path.join(rootDir, FORESTVILLE_PRESENTATION_DIR.replaceAll('/', path.sep));
     const sourceIndex = path.join(presentationRoot, 'index.html');
@@ -462,6 +478,7 @@ try {
     assert.ok(extractReferenceValues(String.raw`src=\"./assets/photo.jpg\"`).includes('./assets/photo.jpg'));
     console.log('[OK] Site feasibility runtime, model parts, and reference extraction checks passed.');
     assertPresentationDiscovery();
+    assertThaneRoutes();
     assertForestvillePresentationInventory();
     assertForestvilleBuildPatch();
     assertHyattPresentationInventory();

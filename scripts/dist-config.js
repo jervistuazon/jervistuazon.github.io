@@ -16,6 +16,7 @@ const PROJECT_PAGE_CATEGORIES = [
 
 const ROOT_RUNTIME_FILES = [
     '_headers',
+    '_redirects',
     'index.html',
     '404.html',
     'gallery-data.js',

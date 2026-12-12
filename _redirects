@@ -1,0 +1,8 @@
+# Use a single Thane model for shared links and earlier portfolio bookmarks.
+/thane /presentation/thane_master/ 301
+/thane/ /presentation/thane_master/ 301
+/thane_master /presentation/thane_master/ 301
+/thane_master/ /presentation/thane_master/ 301
+/presentation/thane /presentation/thane_master/ 301
+/presentation/thane/ /presentation/thane_master/ 301
+/presentation/thane/index.html /presentation/thane_master/ 301
