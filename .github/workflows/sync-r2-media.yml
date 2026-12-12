@@ -8,6 +8,10 @@ on:
       - 'assets/**'
       - 'presentation/**'
       - 'gallery-data.js'
+      - 'index.html'
+      - '404.html'
+      - 'site.webmanifest'
+      - 'styles.css'
       - 'scripts/dist-config.js'
       - 'scripts/dist-media.js'
       - 'scripts/sync-r2-media.js'
@@ -30,7 +34,9 @@ jobs:
       - name: Check out the exact pushed commit
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          # --all checks the complete current inventory without a Git diff.
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Use the repository Node version
         uses: actions/setup-node@v4
@@ -43,8 +49,5 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_SHA: ${{ github.sha }}
           R2_MEDIA_BUCKET: portfolio-media-production
 

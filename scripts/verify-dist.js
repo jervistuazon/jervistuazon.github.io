@@ -14,7 +14,6 @@ const {
 const {
     PAGE_ASSET_LIMIT_BYTES,
     getPortfolioMediaOrigin,
-    listOversizedMediaFiles,
     verifyExternalizedMedia
 } = require('./dist-media');
 
@@ -93,7 +92,7 @@ function resolveReference(sourceFile, rawReference) {
     return candidate;
 }
 
-function verifyReferences() {
+function verifyReferences(actualFiles) {
     const referenceFileExtensions = new Set(['.css', '.html', '.js', '.json', '.txt', '.webmanifest', '.xml']);
     // This exported editor manifest stores candidate paths relative to the
     // presentation root, not browser-relative URLs from its assets/ folder.
@@ -103,7 +102,6 @@ function verifyReferences() {
     const metadataFiles = new Set([
         `${FORESTVILLE_PRESENTATION_DIR}/assets/project.json`
     ]);
-    const actualFiles = listDistFiles();
     const files = [...actualFiles].filter(relative =>
         referenceFileExtensions.has(path.posix.extname(relative).toLowerCase()) && !metadataFiles.has(relative)
     );
@@ -176,10 +174,10 @@ function verifyManagedCacheVersions() {
     }
 }
 
-function verifyOversizedFiles() {
+function verifyOversizedFiles(actualFiles) {
     const oversized = [];
 
-    for (const relative of listDistFiles()) {
+    for (const relative of actualFiles) {
         const bytes = fs.statSync(distPath(relative)).size;
         if (bytes > PAGE_ASSET_LIMIT_BYTES) oversized.push({ relative, bytes });
     }
@@ -210,13 +208,10 @@ async function main() {
     console.log('       DIST PREFLIGHT / VERIFICATION      ');
     console.log('==========================================');
 
-    let expectedBeforeExternalMedia = null;
-    let mediaOrigin = null;
-
     if (!fs.existsSync(distDir) || !fs.statSync(distDir).isDirectory()) {
         reportError('dist/ does not exist; run npm run build:dist first.');
     } else {
-        mediaOrigin = getPortfolioMediaOrigin();
+        const actual = listDistFiles();
         let galleryData;
         try {
             galleryData = loadGalleryData(rootDir);
@@ -226,13 +221,10 @@ async function main() {
 
         if (galleryData) {
             const expected = expectedDistFiles(rootDir, galleryData);
-            expectedBeforeExternalMedia = new Set(expected);
-            if (mediaOrigin) {
-                for (const { relativePath } of listOversizedMediaFiles(rootDir, expected)) {
-                    expected.delete(relativePath);
-                }
-            }
-            const actual = listDistFiles();
+            // Recompute from source independently of the build, once per verification.
+            const media = verifyExternalizedMedia({ distDir, rootDir, expectedFiles: expected, actualFiles: actual });
+            media.errors.forEach(reportError);
+            for (const { relativePath } of media.oversizedFiles) expected.delete(relativePath);
 
             for (const required of expected) assertDistFile(required);
             for (const extra of actual) {
@@ -245,18 +237,10 @@ async function main() {
             assertDistFile(required);
         }
 
-        verifyReferences();
+        verifyReferences(actual);
         verifyManagedCacheVersions();
         await verifyMinifiedOutputs();
-        if (mediaOrigin && expectedBeforeExternalMedia) {
-            const externalMediaResult = verifyExternalizedMedia({
-                distDir,
-                rootDir,
-                expectedFiles: expectedBeforeExternalMedia
-            });
-            externalMediaResult.errors.forEach(reportError);
-        }
-        verifyOversizedFiles();
+        verifyOversizedFiles(actual);
     }
 
     if (errors.length) {

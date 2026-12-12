@@ -4,14 +4,6 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const rootDir = path.resolve(__dirname, '..');
-const target = path.join(rootDir, 'dist', 'presentation', 'forestville', 'index.html');
-
-if (!fs.existsSync(target)) {
-    throw new Error(`Missing Forestville dist output: ${target}`);
-}
-
-let html = fs.readFileSync(target, 'utf8');
 const start = '<!-- FORESTVILLE_MOBILE_LANDSCAPE_FIX_START -->';
 const end = '<!-- FORESTVILLE_MOBILE_LANDSCAPE_FIX_END -->';
 const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -20,16 +12,17 @@ const existingPatch = new RegExp(
     'g'
 );
 
-// Hash the page without the injected runtime patch so the version changes
-// whenever the actual Forestville export changes, while repeated builds remain stable.
-const baseHtml = html.replace(existingPatch, '\n');
-const cacheVersion = crypto
-    .createHash('sha256')
-    .update(baseHtml)
-    .digest('hex')
-    .slice(0, 12);
+function patchForestville(html) {
+    if (!html.includes('</body>')) throw new Error('Forestville export is missing </body>.');
+    // A raw export and an already patched export must produce the same URL.
+    const baseHtml = html.replace(existingPatch, '\n').replace(/\s*<\/body>/, '\n</body>');
+    const cacheVersion = crypto
+        .createHash('sha256')
+        .update(baseHtml.replace(/\r\n/g, '\n'))
+        .digest('hex')
+        .slice(0, 12);
 
-const patch = `
+    const patch = `
 ${start}
 <style>
   #rotateDeviceFallback {
@@ -123,10 +116,20 @@ ${start}
 </script>
 ${end}`;
 
-if (!baseHtml.includes('</body>')) {
-    throw new Error('Forestville dist output is missing </body>.');
+    return baseHtml.replace('</body>', `${patch}\n  </body>`);
 }
 
-html = baseHtml.replace('</body>', `${patch}\n  </body>`);
-fs.writeFileSync(target, html);
-console.log(`[OK] Forestville dist fix applied with cache version ${cacheVersion}.`);
+function fixForestville(rootDir) {
+    const target = path.join(rootDir, 'presentation', 'forestville', 'index.html');
+    const original = fs.readFileSync(target, 'utf8');
+    const patched = patchForestville(original);
+    if (original !== patched) fs.writeFileSync(target, patched);
+}
+
+if (require.main === module) {
+    const rootDir = path.resolve(__dirname, '..');
+    fixForestville(process.argv.includes('--source') ? rootDir : path.join(rootDir, 'dist'));
+    console.log('[OK] Forestville landscape control and cache version are up to date.');
+}
+
+module.exports = { fixForestville, patchForestville };

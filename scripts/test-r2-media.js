@@ -8,6 +8,8 @@ const test = require('node:test');
 
 const sync = require('./sync-r2-media');
 const verify = require('./verify-r2-media');
+const { ROOT_ASSET_SOURCES } = require('./dist-config');
+const { PAGE_ASSET_LIMIT_BYTES } = require('./dist-media');
 
 const SHA256 = '0123456789abcdef'.repeat(4);
 const MD5 = 'abcdef0123456789'.repeat(2);
@@ -211,6 +213,34 @@ test('workflow and inventory implementation changes force a complete reconciliat
     assert.equal(calls.length, 1);
     assert.equal(calls[0], null);
     assert.match(logs[0], /would reconcile 1/);
+});
+
+test('a root reference alone triggers sync for an existing oversized image', async t => {
+    const { rootDir } = makeFixture(t);
+    const relativePath = 'assets/cover.webp';
+    fs.mkdirSync(path.join(rootDir, 'assets'));
+    fs.writeFileSync(path.join(rootDir, relativePath), 'cover');
+    fs.truncateSync(path.join(rootDir, relativePath), PAGE_ASSET_LIMIT_BYTES + 1);
+    fs.writeFileSync(path.join(rootDir, 'gallery-data.js'), 'window.galleryData = {};');
+    const workflow = fs.readFileSync(path.resolve(__dirname, '../.github/workflows/sync-r2-media.yml'), 'utf8');
+    const paths = workflow.match(/^    paths:\r?\n(?:      - .+\r?\n)+/m)?.[0] || '';
+    const examples = {
+        'index.html': '<img src="assets/cover.webp">',
+        '404.html': '<img src="assets/cover.webp">',
+        'site.webmanifest': '{"icons":[{"src":"assets/cover.webp"}]}',
+        'styles.css': '.hero { background: url(assets/cover.webp); }',
+        'gallery-data.js': 'window.galleryData = { Gallery: ["assets/cover.webp"] };'
+    };
+    for (const source of [...ROOT_ASSET_SOURCES, 'gallery-data.js']) {
+        assert.ok(paths.includes(`- '${source}'`), `R2 push paths must include ${source}`);
+        const file = path.join(rootDir, source);
+        fs.writeFileSync(file, examples[source]);
+        const { selected } = await sync.syncMedia({
+            rootDir, argv: ['--dry-run'], environment: {}, changedFiles: new Set([source]), logger: () => {}
+        });
+        assert.deepEqual(selected.map(item => item.relativePath), [relativePath], source);
+        fs.writeFileSync(file, '');
+    }
 });
 
 test('--all reconciles without consulting an unavailable Git history base', async () => {

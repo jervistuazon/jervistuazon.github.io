@@ -13,7 +13,7 @@ const {
     loadGalleryData,
     toPosix
 } = require('./dist-config');
-const { externalizeOversizedMedia } = require('./dist-media');
+const { externalizeOversizedMedia, getPortfolioMediaOrigin, listOversizedMediaFiles } = require('./dist-media');
 
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
@@ -24,7 +24,7 @@ function sourcePath(relativePath) {
 
 function requireFile(relativePath) {
     const absolutePath = sourcePath(relativePath);
-    if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isFile()) {
+    if (!fs.statSync(absolutePath, { throwIfNoEntry: false })?.isFile()) {
         throw new Error(`Missing required input: ${relativePath}`);
     }
     return absolutePath;
@@ -53,7 +53,10 @@ function deterministicCacheVersion() {
 
     for (const relativePath of inputs) {
         const absolutePath = requireFile(relativePath);
-        const normalized = fs.readFileSync(absolutePath, 'utf8').replace(/\?v=\d+/g, '?v=BUILD_VERSION');
+        // Windows and the Pages checkout must generate the same cache keys.
+        const normalized = fs.readFileSync(absolutePath, 'utf8')
+            .replace(/\r\n/g, '\n')
+            .replace(/\?v=\d+/g, '?v=BUILD_VERSION');
         hash.update(relativePath);
         hash.update('\0');
         hash.update(normalized);
@@ -75,15 +78,27 @@ function removeAndCreateDist() {
     fs.mkdirSync(resolvedDist, { recursive: true });
 }
 
-function copyRelative(relativePath) {
-    const normalized = toPosix(relativePath);
-    const input = requireFile(normalized);
-    const output = path.join(distDir, normalized.replaceAll('/', path.sep));
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.copyFileSync(input, output);
+async function copyRuntimeFiles(expected, oversizedFiles) {
+    const external = new Set(oversizedFiles.map(file => file.relativePath));
+    const created = new Set([distDir]);
+    // Node's filesystem worker pool bounds concurrent copies. Finish every
+    // copy before scanning for references so rewrites cannot race the copy.
+    await Promise.all([...expected].sort().map(async relativePath => {
+        const normalized = toPosix(relativePath);
+        const input = requireFile(normalized);
+        if (external.has(normalized)) return;
+
+        const output = path.join(distDir, normalized);
+        const directory = path.dirname(output);
+        if (!created.has(directory)) {
+            fs.mkdirSync(directory, { recursive: true });
+            created.add(directory);
+        }
+        await fs.promises.copyFile(input, output);
+    }));
 }
 
-function main() {
+async function main() {
     console.log('==========================================');
     console.log('       CLEAN DIST BUILD                   ');
     console.log('==========================================');
@@ -117,21 +132,17 @@ function main() {
     const galleryData = loadGalleryData(rootDir);
     const expected = expectedDistFiles(rootDir, galleryData);
 
+    // Plan from the sources so R2-only files never have to be copied into dist.
+    const externalizedMedia = getPortfolioMediaOrigin() ? listOversizedMediaFiles(rootDir, expected) : [];
     removeAndCreateDist();
-    for (const relativePath of [...expected].sort()) copyRelative(relativePath);
-
-    const externalizedMedia = externalizeOversizedMedia({
-        distDir,
-        expectedFiles: expected
-    });
+    await copyRuntimeFiles(expected, externalizedMedia);
+    externalizeOversizedMedia({ distDir, oversizedFiles: externalizedMedia });
 
     console.log(`[OK] Created fresh dist/ with ${expected.size - externalizedMedia.length} runtime files.`);
     console.log('[OK] Authoring files, duplicate presentations, local tools, and repository metadata were not copied.');
 }
 
-try {
-    main();
-} catch (error) {
+main().catch(error => {
     console.error(`[ERROR] Clean dist build failed: ${error.message}`);
     process.exitCode = 1;
-}
+});

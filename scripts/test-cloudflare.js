@@ -4,6 +4,8 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { patchForestville } = require('./fix-forestville-dist');
+const { versionWhiteModel } = require('./version-white-model-dist');
 
 const {
     FORESTVILLE_PRESENTATION_DIR,
@@ -34,10 +36,94 @@ const oversizedFiles = [
     'presentation/new_web_presentation/assets/Sequence Demo.mp4'
 ];
 
-function createSparseVideo(filePath) {
+function createOversizedFixture(filePath) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, Buffer.from('MP4'));
-    fs.truncateSync(filePath, 26 * 1024 * 1024);
+    fs.writeFileSync(filePath, 'fixture');
+    fs.truncateSync(filePath, PAGE_ASSET_LIMIT_BYTES + 1);
+}
+
+function assertGalleryMediaPaths(rootDir) {
+    const distDir = path.join(rootDir, 'dist');
+    const commercial = 'assets/Commercial/Sushi Bar/Foyer.webp';
+    const residential = 'assets/Residential/House/Foyer.webp';
+    const mixedEncoding = 'assets/Commercial/Prism+/A + B.webp';
+    const source = `window.galleryData = {
+        Commercial: {
+            "Sushi Bar": ["Foyer.webp", { src: "Foyer.webp?v=3#view", label: "Foyer.webp", href: "Foyer.webp", featured: true }],
+            Lobby: ["Foyer.webp"],
+            "Prism+": ["A%20+%20B.webp"],
+            _standalone: ["Foyer.webp", "assets/Commercial/Sushi%20Bar/Foyer.webp"]
+        },
+        Residential: { House: ["Foyer.webp"] },
+        Other: ["Foyer.webp", "https://example.org/Foyer.webp"]
+    };
+    window.galleryCategories = ["Commercial", "Residential"]; // "Foyer.webp"`;
+    const gallery = path.join(distDir, 'gallery-data.js');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(rootDir, 'gallery-data.js'), source);
+    fs.writeFileSync(gallery, source);
+    createOversizedFixture(path.join(rootDir, commercial));
+    createOversizedFixture(path.join(rootDir, mixedEncoding));
+    fs.writeFileSync(path.join(distDir, 'index.html'), `<img src="${mixedEncoding}">`);
+    const expectedFiles = expectedDistFiles(rootDir);
+    assert.ok(expectedFiles.has(commercial) && expectedFiles.has(residential));
+    const plan = listOversizedMediaFiles(rootDir, expectedFiles);
+    assert.deepStrictEqual(new Set(plan.map(file => file.relativePath)), new Set([commercial, mixedEncoding]));
+    externalizeOversizedMedia({ distDir, oversizedFiles: plan });
+    const urlFor = relative => buildPortfolioMediaUrl(origin, plan.find(file => file.relativePath === relative).objectKey);
+    const url = urlFor(commercial);
+    const mixedUrl = urlFor(mixedEncoding);
+    const expected = source.replace('"Foyer.webp"', JSON.stringify(url))
+        .replace('Foyer.webp?v=3#view', url + '?v=3#view')
+        .replace('A%20+%20B.webp', mixedUrl)
+        .replace('assets/Commercial/Sushi%20Bar/Foyer.webp', url);
+    assert.strictEqual(fs.readFileSync(gallery, 'utf8'), expected);
+    const check = () => verifyExternalizedMedia({ rootDir, distDir, expectedFiles }).errors;
+    assert.deepStrictEqual(check(), []);
+    fs.writeFileSync(gallery, expected.replace(mixedUrl, 'A%20+%20B.webp'));
+    assert.deepStrictEqual(check(), ['Local oversized runtime asset reference remains in dist/: ' + mixedEncoding]);
+    fs.writeFileSync(gallery, expected.replace(url, 'Foyer.webp'));
+    assert.deepStrictEqual(check(), ['Local oversized runtime asset reference remains in dist/: ' + commercial]);
+    const second = replaceMediaReferences(expected, residential, 'gallery-data.js', 'https://media.example/house.webp');
+    assert.strictEqual(second.replacements, 1);
+    assert.strictEqual(second.text, expected.replace('House: ["Foyer.webp"]', 'House: ["https://media.example/house.webp"]'));
+    console.log('[OK] Gallery rewrites respect project paths and preserve custom fields.');
+}
+
+function assertWhiteModelVersioning(rootDir) {
+    const distDir = path.join(rootDir, 'dist');
+    const relative = 'presentation/white_model/model.glb';
+    const localModel = path.join(distDir, relative);
+    const index = path.join(path.dirname(localModel), 'index.html');
+    const readIndex = () => fs.readFileSync(index, 'utf8');
+    fs.mkdirSync(path.dirname(index), { recursive: true });
+    fs.writeFileSync(index, 'const modelData = "./model.glb?v=old";');
+    fs.writeFileSync(localModel, 'local glb');
+    versionWhiteModel(rootDir);
+    const local = readIndex();
+    assert.match(local, /model\.glb\?v=[a-f0-9]{16}"/);
+    versionWhiteModel(rootDir);
+    assert.strictEqual(readIndex(), local);
+    fs.unlinkSync(localModel);
+    assert.throws(() => versionWhiteModel(rootDir), /Missing white model GLB/);
+
+    createOversizedFixture(path.join(rootDir, relative));
+    const plan = listOversizedMediaFiles(rootDir, [relative]);
+    fs.copyFileSync(path.resolve(__dirname, '../presentation/white_model/index.html'), index);
+    externalizeOversizedMedia({ distDir, oversizedFiles: plan });
+    const url = buildPortfolioMediaUrl(origin, plan[0].objectKey);
+    versionWhiteModel(rootDir);
+    const viewer = readIndex();
+    assert.ok(viewer.includes(`const modelData = "${url}";`));
+    assert.match(viewer, /\.setResourcePath\(['"]\.\/['"]\)\s*\.load\(\s*modelData\b/);
+    versionWhiteModel(rootDir);
+    assert.strictEqual(readIndex(), viewer);
+    fs.writeFileSync(index, viewer.replace(url, 'https://invalid.example/model.glb'));
+    assert.throws(() => versionWhiteModel(rootDir), /current R2 model/);
+    fs.writeFileSync(index, `const modelData = "${url}";`);
+    fs.appendFileSync(path.join(rootDir, relative), 'changed');
+    assert.throws(() => versionWhiteModel(rootDir), /current R2 model/);
+    console.log('[OK] White Model supports local and hashed R2 URLs and rejects missing or stale models.');
 }
 
 function assertForestvillePresentationInventory() {
@@ -63,6 +149,20 @@ function assertForestvillePresentationInventory() {
     }
 
     console.log(`[OK] Forestville presentation inventory regression checks passed (${runtimeAssets.length} runtime assets).`);
+}
+
+function assertForestvilleBuildPatch() {
+    const raw = '<html>\n<body>\n<button id="requestLandscapeButton">Rotate</button>  </body>\n</html>';
+    const patched = patchForestville(raw);
+    assert.strictEqual(patchForestville(patched), patched);
+    assert.strictEqual(patchForestville(raw.replaceAll('\n', '\r\n')).replaceAll('\r\n', '\n'), patched);
+    assert.strictEqual(patched.match(/FORESTVILLE_MOBILE_LANDSCAPE_FIX_START/g).length, 1);
+    assert.match(patched, /--mobile-ui-scale/);
+    assert.match(patched, /VIEW LANDSCAPE/);
+    const version = html => html.match(/const cacheVersion = '([0-9a-f]{12})'/)[1];
+    assert.notStrictEqual(version(patched), version(patchForestville(raw.replace('Rotate', 'View'))));
+    assert.throws(() => patchForestville('<body>'), /missing <\/body>/);
+    console.log('[OK] Forestville export patch is stable across rebuilds and line endings.');
 }
 
 function assertPresentationDiscovery() {
@@ -134,15 +234,20 @@ function assertHyattPresentationInventory() {
 
     const runtimeAssets = collectRuntimeFiles(sourceAssets);
     assert.ok(runtimeAssets.length > 0, 'Hyatt runtime asset inventory is empty.');
-    const runtimeExtensions = new Set(runtimeAssets.map(relative => path.extname(relative).toLowerCase()));
-    for (const extension of ['.jpg', '.mp4', '.png', '.webp']) {
-        assert.ok(runtimeExtensions.has(extension), `Hyatt runtime inventory is missing ${extension} assets.`);
-    }
+    // Exports can change image formats. Check the assets used by the current page.
+    const references = extractReferenceValues(fs.readFileSync(sourceIndex, 'utf8'))
+        .filter(value => /^(?:\.\/)?assets\//.test(value))
+        .map(value => decodeURIComponent(value.split(/[?#]/, 1)[0]).replace(/^\.\//, ''));
+    assert.ok(references.some(value => /\.(?:jpe?g|png|webp|avif)$/i.test(value)), 'Missing Hyatt images.');
+    assert.ok(references.some(value => /\.(?:mp4|webm)$/i.test(value)), 'Missing Hyatt video.');
 
     const expected = expectedDistFiles(rootDir, loadGalleryData(rootDir));
     assert.ok(discoverPresentationDirs(rootDir).includes(hyattPresentationDir), 'Hyatt presentation was not auto-discovered.');
     const indexRelative = `${hyattPresentationDir}/index.html`;
     assert.ok(expected.has(indexRelative), `Expected dist inventory is missing ${indexRelative}.`);
+    for (const reference of references) {
+        assert.ok(expected.has(`${hyattPresentationDir}/${reference}`), `Unpublished Hyatt asset: ${reference}`);
+    }
 
     for (const asset of runtimeAssets) {
         const relative = `${hyattPresentationDir}/assets/${asset}`;
@@ -358,6 +463,7 @@ try {
     console.log('[OK] Site feasibility runtime, model parts, and reference extraction checks passed.');
     assertPresentationDiscovery();
     assertForestvillePresentationInventory();
+    assertForestvilleBuildPatch();
     assertHyattPresentationInventory();
     assertOrchardRuntimeInventory();
     assertOversizedRuntimeMediaContract();
@@ -366,20 +472,22 @@ try {
 
     process.env.PORTFOLIO_MEDIA_ORIGIN = origin;
     assert.strictEqual(getPortfolioMediaOrigin(), origin);
+    assertGalleryMediaPaths(path.join(temporaryRoot, 'gallery'));
+    assertWhiteModelVersioning(path.join(temporaryRoot, 'white-model'));
     assert.strictEqual(
         buildPortfolioMediaUrl(origin, oversizedFiles[0]),
         'https://www.jervistuazon.com/assets/Interactive%20Presentation/Apartment%20Demo.mp4'
     );
 
     for (const relativePath of oversizedFiles) {
-        createSparseVideo(path.join(temporaryRoot, relativePath));
-        createSparseVideo(path.join(distDir, relativePath));
+        createOversizedFixture(path.join(temporaryRoot, relativePath));
+        createOversizedFixture(path.join(distDir, relativePath));
     }
 
     fs.mkdirSync(path.join(distDir, 'presentation/cinematic_web_presentation'), { recursive: true });
     fs.writeFileSync(
         path.join(distDir, 'gallery-data.js'),
-        'const galleryData = ["Apartment Demo.mp4"];\n'
+        'window.galleryData = { "Interactive Presentation": { _standalone: ["Apartment Demo.mp4"] } };\n'
     );
     fs.writeFileSync(
         path.join(distDir, 'presentation/cinematic_web_presentation/index.html'),
@@ -416,6 +524,31 @@ try {
         expectedFiles
     });
     assert.deepStrictEqual(verification.errors, []);
+
+    // Reproduce a clean build where media exists only in the source tree.
+    const plannedDist = path.join(temporaryRoot, 'planned');
+    const index = path.join(plannedDist, 'index.html');
+    const plan = listOversizedMediaFiles(temporaryRoot, expectedFiles);
+    fs.mkdirSync(plannedDist);
+    const links = oversizedFiles.map((file, i) => '<a href="/' + (i ? encodeURI(file) : file) + '?v=3#clip">');
+    fs.writeFileSync(index, links.join('\n'));
+    delete process.env.PORTFOLIO_MEDIA_ORIGIN;
+    assert.deepStrictEqual(externalizeOversizedMedia({ distDir: plannedDist, oversizedFiles: plan }), []);
+    assert.strictEqual(fs.readFileSync(index, 'utf8'), links.join('\n'));
+    process.env.PORTFOLIO_MEDIA_ORIGIN = origin;
+    externalizeOversizedMedia({ distDir: plannedDist, oversizedFiles: plan });
+    const rewritten = fs.readFileSync(index, 'utf8');
+    for (const file of oversizedFiles) {
+        assert.ok(rewritten.includes(buildPortfolioMediaUrl(origin, file) + '?v=3#clip'));
+        assert.ok(fs.existsSync(path.join(temporaryRoot, file)));
+        assert.ok(!fs.existsSync(path.join(plannedDist, file)));
+    }
+    const check = () => verifyExternalizedMedia({ distDir: plannedDist, rootDir: temporaryRoot, expectedFiles });
+    assert.deepStrictEqual(check().errors, []);
+    fs.appendFileSync(index, links[1]);
+    assert.deepStrictEqual(check().errors, ['Local oversized runtime asset reference remains in dist/: ' + oversizedFiles[1]]);
+    fs.writeFileSync(index, links.slice(1).join('\n'));
+    assert.throws(() => externalizeOversizedMedia({ distDir: plannedDist, oversizedFiles: plan }), /no rewritable dist reference/);
     console.log('[OK] Cloudflare external-media rewrite regression checks passed.');
 } finally {
     if (previousOrigin === undefined) {

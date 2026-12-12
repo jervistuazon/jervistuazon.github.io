@@ -26,6 +26,9 @@ const ROOT_RUNTIME_FILES = [
     'robots.txt'
 ];
 
+// Changing a reference here can activate media that is already in the repo.
+const ROOT_ASSET_SOURCES = ['index.html', '404.html', 'site.webmanifest', 'styles.css'];
+
 const INTERACTIVE_PRESENTATION_DIR = 'presentation/interactive_presentation_demo';
 const CINEMATIC_PRESENTATION_DIR = 'presentation/cinematic_web_presentation';
 const FORESTVILLE_PRESENTATION_DIR = 'presentation/forestville';
@@ -143,41 +146,35 @@ function loadGalleryData(rootDir) {
     return sandbox.global.galleryData;
 }
 
-function addGalleryAssetReference(set, category, projectName, entry) {
-    const filename = entry && typeof entry === 'object' ? entry.src : entry;
-    if (typeof filename !== 'string' || !filename) return;
-
-    const decodedFilename = decodeUrlPath(filename);
-    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(decodedFilename)) return;
-
-    if (decodedFilename.startsWith('assets/')) {
-        set.add(decodedFilename);
-        return;
-    }
-
-    // Presentation objects point outside the root assets tree and are handled
-    // by the active-presentation inventory below.
-    if (decodedFilename.startsWith('presentation/')) return;
-
-    const relative = projectName
-        ? `assets/${category}/${projectName}/${decodedFilename}`
-        : `assets/${category}/${decodedFilename}`;
-    set.add(toPosix(relative));
+function galleryMediaPath(category, projectName, filename) {
+    if (typeof filename !== 'string') return null;
+    const decoded = decodeUrlPath(withoutUrlSuffix(filename));
+    if (!decoded || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(decoded)) return null;
+    const relative = decoded.replace(/^(?:\.\/|\/)/, '');
+    if (/^(?:assets|presentation)\//.test(relative)) return toPosix(relative);
+    const folder = projectName && projectName !== '_standalone' ? `${projectName}/` : '';
+    return toPosix(`assets/${category}/${folder}${relative}`);
 }
 
 function collectGalleryAssetReferences(galleryData) {
     const references = new Set();
+    function addEntry(category, projectName, entry) {
+        const filename = entry && typeof entry === 'object' ? entry.src : entry;
+        const relative = galleryMediaPath(category, projectName, filename);
+        // Presentation assets are collected by the published-presentation inventory.
+        if (relative?.startsWith('assets/')) references.add(relative);
+    }
 
     for (const [category, categoryData] of Object.entries(galleryData)) {
         if (Array.isArray(categoryData)) {
-            categoryData.forEach(entry => addGalleryAssetReference(references, category, null, entry));
+            categoryData.forEach(entry => addEntry(category, null, entry));
             continue;
         }
 
         if (!categoryData || typeof categoryData !== 'object') continue;
         for (const [projectName, entries] of Object.entries(categoryData)) {
             if (!Array.isArray(entries)) continue;
-            entries.forEach(entry => addGalleryAssetReference(references, category, projectName === '_standalone' ? null : projectName, entry));
+            entries.forEach(entry => addEntry(category, projectName, entry));
         }
     }
 
@@ -186,14 +183,7 @@ function collectGalleryAssetReferences(galleryData) {
 
 function collectRootReferencedAssets(rootDir) {
     const references = new Set();
-    const sourceFiles = [
-        'index.html',
-        '404.html',
-        'site.webmanifest',
-        'styles.css'
-    ];
-
-    for (const relativeFile of sourceFiles) {
+    for (const relativeFile of ROOT_ASSET_SOURCES) {
         const absoluteFile = path.join(rootDir, relativeFile);
         if (!fs.existsSync(absoluteFile)) continue;
         const source = fs.readFileSync(absoluteFile, 'utf8');
@@ -436,6 +426,7 @@ module.exports = {
     INTERACTIVE_PRESENTATION_DIR,
     PROJECT_PAGE_CATEGORIES,
     PRESENTATION_RUNTIME_EXTENSIONS,
+    ROOT_ASSET_SOURCES,
     ROOT_RUNTIME_FILES,
     RUNTIME_ASSET_EXTENSIONS,
     collectCinematicRuntimeAssets,
@@ -448,6 +439,7 @@ module.exports = {
     expectedDistFiles,
     expectedProjectPageFiles,
     extractReferenceValues,
+    galleryMediaPath,
     loadGalleryData,
     toPosix,
     walkFiles

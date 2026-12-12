@@ -24,13 +24,21 @@ Preview deployments are enabled for non-production branches and pull requests. T
 
 1. Regenerate project landing pages, `sitemap.xml`, and `robots.txt`.
 2. Run cache busting and CSS/JavaScript minification.
-3. Recreate `dist/` from scratch.
-4. Copy only production runtime files.
-5. Rewrite supported runtime media larger than 25 MiB to the configured R2 origin and omit it from `dist/`.
+3. Identify supported runtime media larger than 25 MiB in the source tree when the R2 origin is configured.
+4. Recreate `dist/` from scratch and copy only the production files that Pages will serve.
+5. Rewrite media references in the copied files and finalize the White Model and Forestville cache versions.
 6. Verify the finished deployment artifact.
 7. On Cloudflare Pages, wait for the expected R2 objects to be publicly readable before allowing deployment. Local builds skip this network gate; use `npm run media:verify` to run it explicitly.
 
-The build uses a content-derived cache version, so unchanged sources produce the same `dist/` output. Do not edit or publish `dist/` manually.
+The cache version ignores differences between Windows and Linux line endings. The build uses the same Forestville landscape fix for the source export and the published page. A fresh export gets the fix during the build, with no follow-up commit to `main`. The [manual repair workflow](.github/workflows/apply-forestville-mobile-fix.yml) is only for explicitly updating the checked-in export on `main`. Do not edit or publish `dist/` manually.
+
+## Optional Pages settings
+
+These dashboard settings are independent of the repository. Confirm the current settings and inspect a Preview build log before changing production.
+
+- If the log shows two dependency installs, keep `npm ci && npm run build:cloudflare` and set [`SKIP_DEPENDENCY_INSTALL=1`](https://developers.cloudflare.com/pages/configuration/build-image/#skip-dependency-install) for that environment. Only use this setting while the build command installs dependencies itself.
+- Enable [Build cache](https://developers.cloudflare.com/pages/configuration/build-caching/) to reuse npm downloads between builds.
+- To skip documentation-only pushes, keep the [Build watch paths](https://developers.cloudflare.com/pages/configuration/build-watch-paths/) include rule `*` and exclude `AGENTS.md`, `DEPLOYMENT.md`, and `skills/*`. Keep `CLOUDFLARE_PAGES_PREVIEW_TRIGGER.md` available for intentional previews. Changes to site files, media, or build scripts should still trigger a build.
 
 ## Adding a web presentation
 
@@ -47,10 +55,9 @@ The Cloudflare build discovers and publishes the folder automatically. Use a `.n
 
 ## Routine portfolio update
 
-Before editing a clean `main` checkout:
+Before editing a clean `main` checkout, run `git pull --ff-only origin main`. Use the Node version in `.node-version`. Install dependencies on first use or when the lockfile changes.
 
 ```powershell
-git pull --ff-only origin main
 npm.cmd ci
 ```
 
@@ -60,7 +67,7 @@ After editing, run the production-equivalent build and regression test with one 
 npm.cmd run check:update
 ```
 
-The helper sets `PORTFOLIO_MEDIA_ORIGIN=https://media.jervistuazon.com` only for its child build/test processes.
+The helper sets `PORTFOLIO_MEDIA_ORIGIN=https://media.jervistuazon.com` for its child processes and runs the Pages build, Cloudflare and R2 regression tests, and feasibility tests. No separate generator or minification command is needed.
 
 Review `git diff`, commit only the intended files, and push a branch for Preview/PR validation. Merging to `main` triggers the production Pages deployment automatically. Use a direct `main` push only when explicitly requested.
 
@@ -72,7 +79,7 @@ The build and R2 uploader share a media inventory. Supported runtime assets abov
 
 New nonvideo objects use a content hash in their filename. Replacing `model.glb` therefore produces a new R2 URL automatically, without stale immutable-cache responses. Keep using ordinary local asset references in source HTML/JavaScript; the build generates the production URLs. Models with external relative dependencies need those dependencies to remain resolvable; use a self-contained GLB when possible.
 
-`.github/workflows/sync-r2-media.yml` runs on relevant pushes to `main`, including changes to the upload/build automation. It reconciles oversized assets with the `portfolio-media-production` bucket, uploads missing objects with the correct content type, and retains old objects. Reconciliation also backfills an existing file missed by an older workflow, such as Orchard's model.
+[`sync-r2-media.yml`](.github/workflows/sync-r2-media.yml) runs on relevant pushes to `main`, including changes to the upload/build automation. It checks out the triggering commit with [one commit of history](https://github.com/actions/checkout/blob/v4/README.md) and uses `--all` to check the complete current inventory against `portfolio-media-production`. It uploads missing objects with the correct content type, retains old objects, and can backfill missing media even if its source file did not change. The independent secret scan still fetches full history.
 
 The existing Pages build command now runs a public-media readiness gate. It checks object availability, size, content type, browser access, and range support and waits a bounded time for the concurrent R2 Action. If media is missing or unusable, the build fails instead of publishing broken references. No R2 credentials are needed in Pages: they remain in the existing GitHub Action.
 

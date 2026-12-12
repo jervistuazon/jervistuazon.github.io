@@ -9,6 +9,7 @@ const {
     collectGenericPresentationRuntimeFiles,
     discoverPresentationDirs,
     expectedDistFiles,
+    galleryMediaPath,
     loadGalleryData,
     toPosix,
     walkFiles
@@ -293,33 +294,70 @@ function getMediaReferenceVariants(relativePath, textFile) {
     addReferenceVariant(variants, normalizedPath);
     addReferenceVariant(variants, `/${normalizedPath}`);
 
-    if (normalizedTextFile === 'gallery-data.js') {
-        const basename = path.posix.basename(normalizedPath);
-        addReferenceVariant(variants, basename);
-    }
-
     return [...variants].sort((a, b) => b.length - a.length);
 }
 
-function createMediaReferencePattern(variant, textFile) {
-    const suffixPattern = "[?#][^\\s\\\"'`<>)]*";
-    const isGalleryDataBasename = textFile === 'gallery-data.js'
-        && !variant.includes('/')
-        && variant === path.posix.basename(variant);
-
-    if (isGalleryDataBasename) {
-        return {
-            gallery: true,
-            pattern: new RegExp(`([\"'])${escapeRegExp(variant)}(${suffixPattern})?\\1`, 'g')
-        };
+// Gallery entries are relative to their category and project. Use literal
+// positions so comments, labels, links, and unrelated files survive unchanged.
+function galleryReferences(text) {
+    // Only the Pages build needs a parser. The R2 sync job runs without npm ci.
+    const { parse } = require('acorn');
+    const { body } = parse(text, { ecmaVersion: 'latest' });
+    const assignment = body.find(({ expression }) =>
+        expression?.type === 'AssignmentExpression'
+        && expression.left.object?.name === 'window'
+        && expression.left.property?.name === 'galleryData');
+    const gallery = assignment?.expression.right;
+    if (gallery?.type !== 'ObjectExpression') {
+        throw new Error('Expected a window.galleryData object literal in gallery-data.js.');
     }
 
-    return {
-        gallery: false,
-        // A short relative variant must not match the tail of ./asset,
-        // ../asset, or an already external URL.
-        pattern: new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(variant)}(${suffixPattern})?(?![A-Za-z0-9_./-])`, 'g')
-    };
+    function fields(object) {
+        return object.properties.map(({ key, value, computed }) => {
+            if (!key || computed) throw new Error('Expected static gallery property names in gallery-data.js.');
+            return [key.name ?? key.value, value];
+        });
+    }
+
+    const matches = [];
+    for (const [category, group] of fields(gallery)) {
+        if (group.type !== 'ArrayExpression' && group.type !== 'ObjectExpression') continue;
+        const projects = group.type === 'ArrayExpression' ? [[null, group]] : fields(group);
+        for (const [project, entries] of projects) {
+            if (entries.type !== 'ArrayExpression') continue;
+            for (const entry of entries.elements) {
+                const src = entry?.type === 'ObjectExpression'
+                    ? fields(entry).find(([name]) => name === 'src')?.[1]
+                    : entry;
+                const filename = src?.type === 'TemplateLiteral' && !src.expressions.length
+                    ? src.quasis[0].value.cooked : src?.value;
+                const relativePath = galleryMediaPath(category, project, filename);
+                if (!relativePath) continue;
+                const suffix = filename.match(/[?#].*$/)?.[0] || '';
+                matches.push({ relativePath, start: src.start, end: src.end, suffix });
+            }
+        }
+    }
+    return matches;
+}
+
+function rewriteGallery(text, media) {
+    const byPath = new Map(media.map(file => [file.relativePath, file]));
+    // Parse once, then edit from the end to preserve the original offsets.
+    for (const { relativePath, start, end, suffix } of galleryReferences(text).reverse()) {
+        const file = byPath.get(relativePath);
+        if (!file) continue;
+        text = text.slice(0, start) + JSON.stringify(file.mediaUrl + suffix) + text.slice(end);
+        file.references += 1;
+    }
+    return text;
+}
+
+function createMediaReferencePattern(variant) {
+    const suffixPattern = "[?#][^\\s\\\"'`<>)]*";
+    // A short relative variant must not match the tail of ./asset,
+    // ../asset, or an already external URL.
+    return new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(variant)}(${suffixPattern})?(?![A-Za-z0-9_./-])`, 'g');
 }
 
 function isExternalUrlContext(text, offset) {
@@ -328,71 +366,90 @@ function isExternalUrlContext(text, offset) {
 }
 
 function replaceMediaReferences(text, relativePath, textFile, mediaUrl) {
+    if (textFile === 'gallery-data.js') {
+        const file = { relativePath, mediaUrl, references: 0 };
+        return { text: rewriteGallery(text, [file]), replacements: file.references };
+    }
+
     const variants = getMediaReferenceVariants(relativePath, textFile);
     const replacementValues = [];
     let nextText = text;
-    let replacements = 0;
-
     for (const variant of variants) {
-        const { gallery, pattern } = createMediaReferencePattern(variant, textFile);
-        nextText = nextText.replace(pattern, (...args) => {
-            const match = args[0];
-            const offset = args[args.length - 2];
+        nextText = nextText.replace(createMediaReferencePattern(variant), (match, suffix, offset) => {
             if (isExternalUrlContext(nextText, offset)) return match;
-            const firstCapture = args[1];
-            const secondCapture = args[2];
-            const quote = gallery ? firstCapture : null;
-            const suffix = gallery ? (secondCapture || '') : (firstCapture || '');
             const token = `__PORTFOLIO_MEDIA_REWRITE_${replacementValues.length}__`;
-            replacementValues.push(`${mediaUrl}${suffix}`);
-            replacements += 1;
-            return gallery ? `${quote}${token}${quote}` : token;
+            replacementValues.push(mediaUrl + (suffix || ''));
+            return token;
         });
     }
 
     replacementValues.forEach((replacement, index) => {
-        nextText = nextText.replace(`__PORTFOLIO_MEDIA_REWRITE_${index}__`, replacement);
+        nextText = nextText.replace(`__PORTFOLIO_MEDIA_REWRITE_${index}__`, () => replacement);
     });
 
-    return { text: nextText, replacements };
+    return { text: nextText, replacements: replacementValues.length };
 }
 
 function countLocalMediaReferences(text, relativePath, textFile) {
+    if (textFile === 'gallery-data.js') {
+        return galleryReferences(text).filter(entry => entry.relativePath === relativePath).length;
+    }
     return getMediaReferenceVariants(relativePath, textFile).reduce((count, variant) => {
-        const { pattern } = createMediaReferencePattern(variant, textFile);
+        const pattern = createMediaReferencePattern(variant);
         return count + [...text.matchAll(pattern)]
             .filter(match => !isExternalUrlContext(text, match.index))
             .length;
     }, 0);
 }
 
-function listTextFiles(directory) {
-    return walkFiles(directory)
+function listTextFiles(directory, files = walkFiles(directory)) {
+    return [...files]
         .map(toPosix)
         .filter(relativePath => TEXT_EXTENSIONS.has(path.posix.extname(relativePath).toLowerCase()));
 }
 
-function externalizeOversizedMedia({ distDir, expectedFiles }) {
+function mediaReferences(oversizedFiles, origin) {
+    return oversizedFiles.map(file => {
+        const name = path.posix.basename(file.relativePath);
+        const encoded = encodeURIComponent(name);
+        return {
+            ...file,
+            mediaUrl: buildPortfolioMediaUrl(origin, file.objectKey),
+            // Non-gallery text uses the raw or encoded path variants above.
+            mayReference: text => text.includes(name) || (encoded !== name && text.includes(encoded)),
+            references: 0,
+            localReferences: 0
+        };
+    });
+}
+
+function externalizeOversizedMedia({ distDir, expectedFiles, oversizedFiles }) {
     const origin = getPortfolioMediaOrigin();
     if (!origin) return [];
 
-    const oversizedFiles = listOversizedMediaFiles(distDir, expectedFiles);
-    const textFiles = listTextFiles(distDir);
+    // Also support callers that have already assembled a complete local dist.
+    const files = oversizedFiles ?? listOversizedMediaFiles(distDir, expectedFiles);
+    if (!files.length) return [];
+    const media = mediaReferences(files, origin);
 
-    for (const { relativePath, objectKey, bytes } of oversizedFiles) {
-        const mediaUrl = buildPortfolioMediaUrl(origin, objectKey);
-        let replacements = 0;
-
-        for (const textFile of textFiles) {
-            const absoluteTextFile = path.join(distDir, textFile.replaceAll('/', path.sep));
-            const original = fs.readFileSync(absoluteTextFile, 'utf8');
-            const result = replaceMediaReferences(original, relativePath, textFile, mediaUrl);
-            if (result.replacements > 0) {
-                fs.writeFileSync(absoluteTextFile, result.text);
-                replacements += result.replacements;
+    for (const textFile of listTextFiles(distDir)) {
+        const absoluteTextFile = path.join(distDir, textFile);
+        const original = fs.readFileSync(absoluteTextFile, 'utf8');
+        let text = original;
+        if (textFile === 'gallery-data.js') {
+            text = rewriteGallery(text, media);
+        } else {
+            for (const file of media) {
+                if (!file.mayReference(text)) continue;
+                const result = replaceMediaReferences(text, file.relativePath, textFile, file.mediaUrl);
+                text = result.text;
+                file.references += result.replacements;
             }
         }
+        if (text !== original) fs.writeFileSync(absoluteTextFile, text);
+    }
 
+    for (const { relativePath, mediaUrl, bytes, references: replacements } of media) {
         if (replacements === 0) {
             throw new Error(`Oversized active runtime asset has no rewritable dist reference: ${relativePath}`);
         }
@@ -403,37 +460,47 @@ function externalizeOversizedMedia({ distDir, expectedFiles }) {
             throw new Error(`Refusing to remove media outside dist/: ${absoluteMediaFile}`);
         }
 
-        fs.rmSync(absoluteMediaFile, { force: true });
+        if (fs.existsSync(absoluteMediaFile)) fs.rmSync(absoluteMediaFile);
         console.log(`[MEDIA] ${relativePath} (${(bytes / 1024 / 1024).toFixed(2)} MiB) -> ${mediaUrl} (${replacements} reference(s))`);
     }
 
-    return oversizedFiles;
+    return files;
 }
 
-function verifyExternalizedMedia({ distDir, rootDir, expectedFiles }) {
+function verifyExternalizedMedia({ distDir, rootDir, expectedFiles, actualFiles }) {
     const origin = getPortfolioMediaOrigin();
     if (!origin) return { oversizedFiles: [], errors: [] };
 
     const oversizedFiles = listOversizedMediaFiles(rootDir, expectedFiles);
     const errors = [];
-    const textFiles = listTextFiles(distDir);
+    if (!oversizedFiles.length) return { oversizedFiles, errors };
+    const media = mediaReferences(oversizedFiles, origin);
 
-    for (const { relativePath, objectKey } of oversizedFiles) {
-        const mediaUrl = buildPortfolioMediaUrl(origin, objectKey);
+    for (const textFile of listTextFiles(distDir, actualFiles)) {
+        const source = fs.readFileSync(path.join(distDir, textFile), 'utf8');
+        const galleryPaths = textFile === 'gallery-data.js'
+            ? new Set(galleryReferences(source).map(entry => entry.relativePath)) : null;
+        for (const file of media) {
+            const parts = source.split(file.mediaUrl);
+            file.references += parts.length - 1;
+            if (galleryPaths) {
+                if (galleryPaths.has(file.relativePath)) file.localReferences += 1;
+                continue;
+            }
+            const local = parts.length === 1 ? source : parts.join('');
+            if (file.mayReference(local)) {
+                file.localReferences += countLocalMediaReferences(local, file.relativePath, textFile);
+            }
+        }
+    }
+
+    for (const { relativePath, references, localReferences } of media) {
         const distMediaFile = path.join(distDir, relativePath.replaceAll('/', path.sep));
         if (fs.existsSync(distMediaFile)) {
             errors.push(`Externalized oversized runtime asset still exists in dist/: ${relativePath}`);
         }
 
-        let absoluteUrlReferences = 0;
-        let localReferences = 0;
-        for (const textFile of textFiles) {
-            const source = fs.readFileSync(path.join(distDir, textFile.replaceAll('/', path.sep)), 'utf8');
-            absoluteUrlReferences += source.split(mediaUrl).length - 1;
-            localReferences += countLocalMediaReferences(source.split(mediaUrl).join(''), relativePath, textFile);
-        }
-
-        if (absoluteUrlReferences === 0) {
+        if (references === 0) {
             errors.push(`No absolute media-origin reference found in dist/: ${relativePath}`);
         }
         if (localReferences > 0) {

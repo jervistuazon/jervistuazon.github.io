@@ -5524,7 +5524,7 @@ and effortless poolside living.</span></div></div>
 </style>
 <script>
   (() => {
-    const cacheVersion = '92b56c21cea8';
+    const cacheVersion = 'aaf83a8cdbef';
     const currentUrl = new URL(window.location.href);
     if (currentUrl.searchParams.get('v') !== cacheVersion) {
       currentUrl.searchParams.set('v', cacheVersion);
@@ -5538,9 +5538,7 @@ and effortless poolside living.</span></div></div>
     if (!overlay || !button || !label) return;
 
     let settleTimers = [];
-
-    const isPortrait = () =>
-      window.matchMedia('(orientation: portrait)').matches;
+    const isPortrait = () => window.matchMedia('(orientation: portrait)').matches;
 
     const syncLandscapeControl = () => {
       if (!isPortrait()) return;
@@ -5549,9 +5547,6 @@ and effortless poolside living.</span></div></div>
       button.setAttribute('aria-label', 'View landscape fullscreen');
       button.disabled = false;
 
-      // Fullscreen/orientation transitions can return to portrait with
-      // visualViewport.scale still changed. Counter-scale this fixed UI
-      // only, preserving the same physical size as the initial render.
       const visualScale = Number(window.visualViewport?.scale) || 1;
       const compensation = Math.min(2, Math.max(0.5, 1 / visualScale));
       overlay.style.setProperty('--mobile-ui-scale', String(compensation));
@@ -5563,10 +5558,7 @@ and effortless poolside living.</span></div></div>
 
       syncLandscapeControl();
       window.requestAnimationFrame(syncLandscapeControl);
-
-      // Mobile browsers settle fullscreen, orientation, browser chrome
-      // and visualViewport in separate passes, so re-check each phase.
-      [50, 150, 300, 600].forEach((delay) => {
+      [50, 150, 300, 600].forEach(delay => {
         settleTimers.push(window.setTimeout(syncLandscapeControl, delay));
       });
     };

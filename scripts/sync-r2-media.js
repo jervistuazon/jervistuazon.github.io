@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const { toPosix } = require('./dist-config');
+const { ROOT_ASSET_SOURCES, toPosix } = require('./dist-config');
 const {
     getMediaContentType,
     listOversizedMediaFiles
@@ -15,6 +15,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_BUCKET = 'portfolio-media-production';
 const DEFAULT_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const RECONCILE_TRIGGER_FILES = new Set([
+    ...ROOT_ASSET_SOURCES,
+    'gallery-data.js',
     '.github/workflows/sync-r2-media.yml',
     'scripts/dist-config.js',
     'scripts/dist-media.js',
